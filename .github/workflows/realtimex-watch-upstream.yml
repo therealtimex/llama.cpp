@@ -51,7 +51,11 @@ jobs:
     name: Check upstream llama.cpp
     runs-on: ubuntu-latest
     outputs:
+      promotionNeeded: ${{ steps.compare.outputs.promotionNeeded }}
       updated: ${{ steps.compare.outputs.updated }}
+      upstreamAssetsReady: ${{ steps.compare.outputs.upstreamAssetsReady }}
+      missingUpstreamAssetCount: ${{ steps.compare.outputs.missingUpstreamAssetCount }}
+      missingUpstreamAssets: ${{ steps.compare.outputs.missingUpstreamAssets }}
       latestUpstream: ${{ steps.compare.outputs.latestUpstream }}
       latestPromoted: ${{ steps.compare.outputs.latestPromoted }}
       releaseTag: ${{ steps.compare.outputs.releaseTag }}
@@ -91,7 +95,11 @@ jobs:
 
       - name: Job summary
         env:
+          PROMOTION_NEEDED: ${{ steps.compare.outputs.promotionNeeded }}
           UPDATED: ${{ steps.compare.outputs.updated }}
+          UPSTREAM_READY: ${{ steps.compare.outputs.upstreamAssetsReady }}
+          MISSING_UPSTREAM_COUNT: ${{ steps.compare.outputs.missingUpstreamAssetCount }}
+          MISSING_UPSTREAM: ${{ steps.compare.outputs.missingUpstreamAssets }}
           LATEST: ${{ steps.compare.outputs.latestUpstream }}
           PROMOTED: ${{ steps.compare.outputs.latestPromoted }}
           REL: ${{ steps.compare.outputs.releaseTag }}
@@ -105,7 +113,13 @@ jobs:
             echo ""
             echo "- Upstream latest: \`${LATEST}\`"
             echo "- Promoted latest: \`${PROMOTED:-none}\`"
-            echo "- Update needed: \`${UPDATED}\`"
+            echo "- Promotion needed: \`${PROMOTION_NEEDED}\`"
+            echo "- Upstream official assets ready: \`${UPSTREAM_READY}\`"
+            echo "- Missing upstream assets: \`${MISSING_UPSTREAM_COUNT}\`"
+            if [[ -n "${MISSING_UPSTREAM}" ]]; then
+              echo "- Waiting for: \`${MISSING_UPSTREAM}\`"
+            fi
+            echo "- Dispatch ready: \`${UPDATED}\`"
             echo "- Release complete: \`${COMPLETE}\`"
             echo "- Release state: \`${RELEASE_STATE}\`"
             echo "- Repair existing: \`${REPAIR}\`"

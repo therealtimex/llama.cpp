@@ -58,7 +58,7 @@ Completeness is checked against `expectedAssetNames` in the manifest and both th
 
 [`.github/workflows/realtimex-watch-upstream.yml`](../.github/workflows/realtimex-watch-upstream.yml)
 
-Polls `ggml-org/llama.cpp` for newer `b*` tags and verifies that the matching latest `realtimex-b*` release is complete.
+Polls `ggml-org/llama.cpp` for newer `b*` tags and verifies that the matching latest `realtimex-b*` release is complete. A newly published upstream release is not promoted until all official archives required by the mirror matrix are present; this avoids dispatching the repack jobs while upstream release assets are still being uploaded.
 
 | Mode | Behavior |
 |------|----------|
