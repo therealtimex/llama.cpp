@@ -296,9 +296,10 @@ jobs:
             -DLLAMA_BUILD_APP=OFF \
             -DLLAMA_BUILD_UI=ON \
             -DLLAMA_USE_PREBUILT_UI=ON
-          if ! cmake --build build --target help 2>/dev/null | grep -q 'llama-server'; then
+          targets="$(cmake --build build --target help 2>/dev/null)"
+          if ! grep -q 'llama-server' <<< "$targets"; then
             echo "error: cmake target llama-server was not generated"
-            cmake --build build --target help 2>/dev/null | head -100 || true
+            sed -n '1,100p' <<< "$targets"
             exit 1
           fi
           cmake --build build --config Release --target llama-server \
