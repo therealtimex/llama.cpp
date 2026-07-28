@@ -1,8 +1,8 @@
 # RealTimeX: promote a pinned ggml-org/llama.cpp tag into managed llama-server zips.
 #
 # Hybrid strategy:
-#   - Mirror/repack official GitHub release packs (mac/win/linux CPU+Vulkan, win CUDA)
-#   - Self-build gaps (linux CUDA ARM64 before publish, x64 attached later)
+#   - Mirror/repack official GitHub release packs (macOS x64, win/linux CPU+Vulkan, win CUDA)
+#   - Self-build macOS ARM64 and Linux CUDA gaps
 #   - Inject RealTimeX _nlcBuildMetadata.json compatible with the app downloader
 #
 # Usage:
@@ -191,7 +191,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - id: darwin-arm64
           - id: darwin-x64
           - id: linux-x64
           - id: linux-arm64
@@ -232,6 +231,113 @@ jobs:
         with:
           name: runtime-${{ matrix.id }}
           path: realtimex-dist/*.zip
+          if-no-files-found: error
+          retention-days: 1
+
+  build-darwin-arm64:
+    name: Build darwin-arm64
+    needs: validate-tag
+    if: ${{ ! inputs.repair_existing }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      MACOS_DEPLOYMENT_TARGET: "15.0"
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: ggml-org/llama.cpp
+          ref: ${{ needs.validate-tag.outputs.tag }}
+          path: llama.cpp
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            realtimex
+          sparse-checkout-cone-mode: true
+          path: packaging
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify Apple Silicon build environment
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "arm64"
+          sw_vers
+          xcodebuild -version
+          cmake --version
+
+      - name: Configure and build llama-server
+        working-directory: llama.cpp
+        run: |
+          set -euo pipefail
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOS_DEPLOYMENT_TARGET}" \
+            -DCMAKE_BUILD_RPATH='@loader_path' \
+            -DCMAKE_INSTALL_RPATH='@loader_path' \
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+            -DGGML_METAL=ON \
+            -DGGML_METAL_USE_BF16=ON \
+            -DGGML_METAL_EMBED_LIBRARY=ON \
+            -DGGML_NATIVE=OFF \
+            -DGGML_CCACHE=OFF \
+            -DLLAMA_BUILD_COMMON=ON \
+            -DLLAMA_BUILD_TOOLS=ON \
+            -DLLAMA_BUILD_SERVER=ON \
+            -DLLAMA_CURL=OFF \
+            -DLLAMA_BUILD_TESTS=OFF \
+            -DLLAMA_BUILD_EXAMPLES=OFF \
+            -DLLAMA_BUILD_APP=OFF \
+            -DLLAMA_BUILD_UI=ON \
+            -DLLAMA_USE_PREBUILT_UI=ON
+          targets="$(cmake --build build --target help 2>/dev/null)"
+          if ! grep -q 'llama-server' <<< "$targets"; then
+            echo "error: cmake target llama-server was not generated"
+            sed -n '1,100p' <<< "$targets"
+            exit 1
+          fi
+          cmake --build build --config Release --target llama-server \
+            -j"$(sysctl -n hw.logicalcpu)"
+          find build -name 'llama-server' -type f -print
+
+      - name: Smoke Metal runtime
+        working-directory: llama.cpp
+        run: |
+          set -euo pipefail
+          build/bin/llama-server --version
+          devices="$(build/bin/llama-server --list-devices)"
+          echo "$devices"
+          grep -Eq '^[[:space:]]*MTL[0-9]+:' <<< "$devices"
+
+      - name: Package and validate runtime zip
+        env:
+          TAG: ${{ needs.validate-tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p realtimex-dist
+          python3 packaging/realtimex/scripts/package_built_runtime.py \
+            --tag "${TAG}" \
+            --matrix-id darwin-arm64 \
+            --build-dir llama.cpp/build \
+            --out-dir realtimex-dist \
+            --macos-deployment-target "${MACOS_DEPLOYMENT_TARGET}"
+          python3 packaging/realtimex/scripts/validate_macos_runtime.py \
+            --zip "realtimex-dist/llama-server-darwin-arm64-${TAG}.zip" \
+            --expect-arch arm64 \
+            --max-deployment-target "${MACOS_DEPLOYMENT_TARGET}" \
+            --json
+
+      - name: Upload dist artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: runtime-darwin-arm64
+          path: realtimex-dist/llama-server-darwin-arm64-${{ needs.validate-tag.outputs.tag }}.zip
           if-no-files-found: error
           retention-days: 1
 
@@ -477,6 +583,7 @@ jobs:
     needs:
       - validate-tag
       - repack-official
+      - build-darwin-arm64
       - build-linux-cuda-arm64
     outputs:
       complete: ${{ steps.collect.outputs.complete }}
@@ -492,6 +599,7 @@ jobs:
         needs.repack-official.result == 'success'
         || needs.repack-official.result == 'failure'
       )
+      && needs.build-darwin-arm64.result == 'success'
       && needs.build-linux-cuda-arm64.result == 'success'
     runs-on: ubuntu-latest
     steps:
@@ -541,6 +649,7 @@ jobs:
             --llama-cpp-release "${TAG}"
             --out realtimex-dist/runtime-manifest.json
             --require-official
+            --require-matrix-id darwin-arm64
             --require-matrix-id linux-arm64-cuda
             --allow-missing-matrix-id linux-x64-cuda
             --github-output
@@ -636,7 +745,7 @@ jobs:
           ## Contents
           Hybrid packaging for RealTimeX managed local LLM:
           - Official packs repacked with \`_nlcBuildMetadata.json\`
-          - Self-built gaps (e.g. Linux CUDA) when enabled
+          - Self-built macOS ARM64 and Linux CUDA runtimes
 
           See \`runtime-manifest.json\` for the full asset list and digests.
 
@@ -751,6 +860,7 @@ jobs:
             --llama-cpp-release "${TAG}" \
             --out realtimex-dist/runtime-manifest.json \
             --require-official \
+            --require-matrix-id darwin-arm64 \
             --require-matrix-id linux-arm64-cuda \
             --require-matrix-id linux-x64-cuda \
             --github-output
@@ -778,7 +888,7 @@ jobs:
           ## Contents
           Hybrid packaging for RealTimeX managed local LLM:
           - Official packs repacked with \`_nlcBuildMetadata.json\`
-          - Self-built Linux CUDA runtimes
+          - Self-built macOS ARM64 and Linux CUDA runtimes
 
           See \`runtime-manifest.json\` for the full asset list and digests.
 
@@ -799,6 +909,7 @@ jobs:
     needs:
       - validate-tag
       - repack-official
+      - build-darwin-arm64
       - build-linux-cuda-x64
       - build-linux-cuda-arm64
     if: >-
@@ -811,6 +922,7 @@ jobs:
         needs.repack-official.result == 'success'
         || needs.repack-official.result == 'failure'
       )
+      && needs.build-darwin-arm64.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -857,6 +969,7 @@ jobs:
             --llama-cpp-release "${TAG}"
             --out realtimex-dist/runtime-manifest.json
             --require-official
+            --require-matrix-id darwin-arm64
             --github-output
           )
           if [[ "$BUILD_X64" == "true" ]]; then

@@ -36,6 +36,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--gpu", default="", help="Override meta gpu")
     p.add_argument("--asset-name", default="", help="Override output zip name")
     p.add_argument("--source", default="realtimex-built")
+    p.add_argument(
+        "--macos-deployment-target",
+        default="",
+        help="Record the explicit macOS deployment target used for this build",
+    )
     return p.parse_args()
 
 
@@ -66,6 +71,18 @@ def main() -> None:
 
         shutil.rmtree(work_runtime)
     copy_runtime_payload(server, work_runtime)
+    extra = None
+    if args.macos_deployment_target:
+        if platform not in ("mac", "darwin", "macos", "osx"):
+            raise SystemExit("--macos-deployment-target requires a macOS platform")
+        extra = {
+            "buildOptions": {
+                "customCmakeOptions": {
+                    "CMAKE_OSX_DEPLOYMENT_TARGET": args.macos_deployment_target,
+                }
+            }
+        }
+
     write_nlc_metadata(
         work_runtime / "_nlcBuildMetadata.json",
         platform=platform,
@@ -75,6 +92,7 @@ def main() -> None:
         source=args.source,
         upstream_asset="",
         upstream_digest="",
+        extra=extra,
     )
 
     if args.asset_name:

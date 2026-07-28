@@ -28,18 +28,6 @@ RELEASE_RE = re.compile(r"^b\d+$")
 # Official ggml-org/llama.cpp release asset → RealTimeX product asset.
 OFFICIAL_MATRIX: list[dict[str, str]] = [
     {
-        "id": "darwin-arm64",
-        "upstream": "llama-{tag}-bin-macos-arm64.tar.gz",
-        "asset": "llama-server-darwin-arm64-{tag}.zip",
-        "meta_platform": "mac",
-        "meta_arch": "arm64",
-        "meta_gpu": "metal",
-        "asset_platform": "darwin",
-        "asset_arch": "arm64",
-        "asset_backend": "",
-        "source": "official-mirrored",
-    },
-    {
         "id": "darwin-x64",
         "upstream": "llama-{tag}-bin-macos-x64.tar.gz",
         "asset": "llama-server-darwin-x64-{tag}.zip",
@@ -150,6 +138,17 @@ OFFICIAL_MATRIX: list[dict[str, str]] = [
 ]
 
 SELF_BUILD_MATRIX: list[dict[str, str]] = [
+    {
+        "id": "darwin-arm64",
+        "asset": "llama-server-darwin-arm64-{tag}.zip",
+        "meta_platform": "mac",
+        "meta_arch": "arm64",
+        "meta_gpu": "metal",
+        "asset_platform": "darwin",
+        "asset_arch": "arm64",
+        "asset_backend": "",
+        "source": "realtimex-built",
+    },
     {
         "id": "linux-x64-cuda",
         "asset": "llama-server-linux-x64-cuda-{tag}.zip",
@@ -399,22 +398,26 @@ def is_probably_runtime_lib(path: Path) -> bool:
 
 
 def collect_runtime_files(server_path: Path) -> list[Path]:
-    """Collect llama-server + sibling shared libraries from its directory tree."""
+    """Collect llama-server + sibling shared libraries from its directory tree.
+
+    Library symlinks are included so copy_runtime_payload can materialize their
+    compatibility names as regular files in the portable ZIP payload.
+    """
     files: list[Path] = [server_path]
     search_roots = [server_path.parent]
     # Official packs often put libs next to the binary or one level up.
     if server_path.parent.parent != server_path.parent:
         search_roots.append(server_path.parent.parent)
 
-    seen: set[Path] = {server_path.resolve()}
+    seen: set[Path] = {server_path.absolute()}
     for root in search_roots:
         if not root.is_dir():
             continue
         for path in root.rglob("*"):
-            if not path.is_file() or path.is_symlink():
+            if not path.is_file():
                 continue
-            resolved = path.resolve()
-            if resolved in seen:
+            absolute = path.absolute()
+            if absolute in seen:
                 continue
             if is_probably_runtime_lib(path):
                 # Skip huge unrelated tools; only libs near the server binary tree.
@@ -422,7 +425,7 @@ def collect_runtime_files(server_path: Path) -> list[Path]:
                     path.relative_to(server_path.parent.parent if server_path.parent.parent.exists() else server_path.parent)
                 except ValueError:
                     continue
-                seen.add(resolved)
+                seen.add(absolute)
                 files.append(path)
     return files
 
@@ -439,7 +442,9 @@ def copy_runtime_payload(server_path: Path, dest_dir: Path) -> Path:
             continue
         used_names.add(name)
         target = dest_dir / name
-        shutil.copy2(src, target)
+        # Dereference library aliases: runtime ZIPs deliberately contain only
+        # regular files, while Mach-O install names still require the aliases.
+        shutil.copy2(src, target, follow_symlinks=True)
         if name in SERVER_NAMES:
             mode = target.stat().st_mode
             target.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)

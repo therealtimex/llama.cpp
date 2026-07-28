@@ -31,7 +31,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--matrix-id",
         required=True,
-        help="Row id from OFFICIAL_MATRIX, e.g. darwin-arm64, win32-x64-cuda",
+        help="Row id from OFFICIAL_MATRIX, e.g. darwin-x64, win32-x64-cuda",
     )
     p.add_argument(
         "--upstream-repo",
