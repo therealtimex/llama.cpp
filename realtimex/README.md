@@ -48,7 +48,7 @@ gh workflow run realtimex-promote-runtime.yml \
   -f build_linux_cuda_arm64=true
 ```
 
-Initial publication requires the 10 official variants plus the DGX-built Linux ARM64 CUDA runtime. The Linux x64 CUDA build runs in parallel and does not block the release: an initial 11-asset manifest is published with `status: assembling`, then the x64 CUDA ZIP is uploaded and the manifest is replaced last with `status: complete` and all 12 digests. An assembling release may only gain its missing asset and updated manifest; a complete `realtimex-b*` release is immutable.
+Initial publication requires the 9 mirrored official variants plus the self-built macOS ARM64 and DGX-built Linux ARM64 CUDA runtimes. The Linux x64 CUDA build runs in parallel and does not block the release: an initial 11-asset manifest is published with `status: assembling`, then the x64 CUDA ZIP is uploaded and the manifest is replaced last with `status: complete` and all 12 digests. An assembling release may only gain its missing asset and updated manifest; a complete `realtimex-b*` release is immutable.
 
 If the x64 CUDA build fails, the other runtimes remain published. The hourly watcher detects the incomplete manifest and dispatches an x64-only repair instead of rebuilding the official and ARM64 matrix. The CUDA inputs may be disabled only for artifact-only dry runs.
 
@@ -95,6 +95,7 @@ python3 realtimex/scripts/watch_upstream.py --json
 | `scripts/validate_runtime_zip.py` | Validate zip for app compatibility |
 | `scripts/repack_official_runtime.py` | Download official pack -> RealTimeX zip |
 | `scripts/package_built_runtime.py` | Package local cmake `llama-server` build |
+| `scripts/validate_macos_runtime.py` | Gate Mach-O architecture, deployment target, and imported symbols |
 | `scripts/build_runtime_manifest.py` | Emit `runtime-manifest.json` and verify the required matrix |
 | `scripts/list_matrix.py` | Dump packaging matrix |
 | `scripts/watch_upstream.py` | Compare upstream `b*` vs `realtimex-b*` releases |
@@ -104,7 +105,7 @@ python3 realtimex/scripts/watch_upstream.py --json
 ```bash
 python3 realtimex/scripts/repack_official_runtime.py \
   --tag b10012 \
-  --matrix-id darwin-arm64 \
+  --matrix-id darwin-x64 \
   --out-dir realtimex-dist
 ```
 
@@ -122,13 +123,24 @@ python3 realtimex/scripts/package_built_runtime.py \
 
 ## Asset matrix (summary)
 
-- **Official -> repack:** macOS arm64/x64, Linux CPU/Vulkan, Windows CPU/CUDA/Vulkan
-- **Self-build:** Linux x64 CUDA and Linux arm64 CUDA (default on)
+- **Official -> repack:** macOS x64, Linux CPU/Vulkan, Windows CPU/CUDA/Vulkan
+- **Self-build:** macOS ARM64, Linux x64 CUDA, and Linux ARM64 CUDA
 
 GPU naming rules (must match RealTimeX Go/JS):
 
 - `cuda` / `vulkan` appear in the filename
 - `metal` / `cpu` do **not** appear in the filename (meta still has `"gpu": "metal"` or `false`)
+
+## macOS ARM64 build
+
+The Apple Silicon runtime is built from the pinned upstream source tag instead of
+mirroring the upstream macOS archive. The build sets
+`CMAKE_OSX_DEPLOYMENT_TARGET=15.0`, records that target in
+`_nlcBuildMetadata.json`, and rejects any packaged Mach-O file that targets a
+newer macOS release or imports `posix_spawn_file_actions_addchdir`.
+
+The build runner may use a newer macOS SDK. The explicit deployment target is the
+runtime compatibility contract.
 
 ## Linux CUDA builds
 

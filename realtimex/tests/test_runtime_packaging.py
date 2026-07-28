@@ -28,6 +28,12 @@ from runtime_packaging import (  # noqa: E402
     is_probably_runtime_lib,
     write_runtime_manifest,
 )
+from validate_macos_runtime import (  # noqa: E402
+    MacOSRuntimeValidationError,
+    parse_otool_deployment_targets,
+    parse_version,
+    validate_macos_runtime_dir,
+)
 from runtime_release_state import classify_runtime_release  # noqa: E402
 import watch_upstream  # noqa: E402
 from watch_upstream import (  # noqa: E402
@@ -38,6 +44,16 @@ from watch_upstream import (  # noqa: E402
 
 
 class RuntimePayloadTests(unittest.TestCase):
+    def test_darwin_arm64_is_self_built(self) -> None:
+        official_ids = {row["id"] for row in OFFICIAL_MATRIX}
+        self_build_rows = {row["id"]: row for row in SELF_BUILD_MATRIX}
+
+        self.assertNotIn("darwin-arm64", official_ids)
+        self.assertEqual(
+            self_build_rows["darwin-arm64"]["source"],
+            "realtimex-built",
+        )
+
     def test_runtime_library_filter_rejects_build_files(self) -> None:
         accepted = (
             "ggml-metal.metal",
@@ -73,13 +89,183 @@ class RuntimePayloadTests(unittest.TestCase):
                 "llama-config.cmake",
             ):
                 (bin_dir / name).write_bytes(b"fixture")
+            (bin_dir / "libggml.so.0").symlink_to("libggml.so.0.16.0")
 
             files = collect_runtime_files(bin_dir / "llama-server")
 
         self.assertEqual(
             {path.name for path in files},
-            {"llama-server", "libggml.so.0.16.0", "libllama.so.0.0.1"},
+            {
+                "llama-server",
+                "libggml.so.0.16.0",
+                "libggml.so.0",
+                "libllama.so.0.0.1",
+            },
         )
+
+    def test_package_built_macos_runtime_records_deployment_target(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            build_dir = root / "build"
+            bin_dir = build_dir / "bin"
+            dist_dir = root / "dist"
+            bin_dir.mkdir(parents=True)
+            (bin_dir / "llama-server").write_bytes(b"fixture")
+
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(
+                        Path(__file__).resolve().parents[1]
+                        / "scripts"
+                        / "package_built_runtime.py"
+                    ),
+                    "--tag",
+                    "b10017",
+                    "--matrix-id",
+                    "darwin-arm64",
+                    "--build-dir",
+                    str(build_dir),
+                    "--out-dir",
+                    str(dist_dir),
+                    "--macos-deployment-target",
+                    "15.0",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+            with zipfile.ZipFile(
+                dist_dir / "llama-server-darwin-arm64-b10017.zip"
+            ) as runtime_zip:
+                metadata = json.loads(
+                    runtime_zip.read("runtime/_nlcBuildMetadata.json")
+                )
+
+        self.assertEqual(metadata["provenance"]["source"], "realtimex-built")
+        self.assertEqual(
+            metadata["buildOptions"]["customCmakeOptions"]
+            ["CMAKE_OSX_DEPLOYMENT_TARGET"],
+            "15.0",
+        )
+
+
+class MacOSRuntimeValidationTests(unittest.TestCase):
+    OTOOL_BUILD_VERSION = """
+Load command 10
+      cmd LC_BUILD_VERSION
+  cmdsize 32
+ platform 1
+    minos 15.0
+      sdk 26.5
+"""
+
+    def test_parse_versions_and_otool_output(self) -> None:
+        self.assertEqual(parse_version("15"), (15, 0, 0))
+        self.assertEqual(parse_version("15.2"), (15, 2, 0))
+        self.assertEqual(
+            parse_otool_deployment_targets(self.OTOOL_BUILD_VERSION),
+            ["15.0"],
+        )
+        self.assertEqual(
+            parse_otool_deployment_targets(
+                "cmd LC_VERSION_MIN_MACOSX\nversion 13.3\nsdk 15.5\n"
+            ),
+            ["13.3"],
+        )
+
+    def test_validate_runtime_accepts_arm64_macos_15_payload(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            runtime_dir = Path(temp_dir)
+            (runtime_dir / "llama-server").write_bytes(b"fixture")
+            (runtime_dir / "libllama.dylib").write_bytes(b"fixture")
+
+            def command_runner(command: tuple[str, ...]) -> str:
+                if command[0] == "lipo":
+                    return "arm64\n"
+                if command[0] == "otool":
+                    return self.OTOOL_BUILD_VERSION
+                if command[0] == "nm":
+                    return "_malloc\n"
+                raise AssertionError(command)
+
+            records = validate_macos_runtime_dir(
+                runtime_dir,
+                max_deployment_target="15.0",
+                expect_arch="arm64",
+                command_runner=command_runner,
+            )
+
+        self.assertEqual(
+            {record["path"] for record in records},
+            {"llama-server", "libllama.dylib"},
+        )
+
+    def test_validate_runtime_allows_legacy_addchdir_np_symbol(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            runtime_dir = Path(temp_dir)
+            (runtime_dir / "llama-server").write_bytes(b"fixture")
+
+            def command_runner(command: tuple[str, ...]) -> str:
+                if command[0] == "lipo":
+                    return "arm64\n"
+                if command[0] == "otool":
+                    return self.OTOOL_BUILD_VERSION
+                return "_posix_spawn_file_actions_addchdir_np\n"
+
+            validate_macos_runtime_dir(
+                runtime_dir,
+                max_deployment_target="15.0",
+                expect_arch="arm64",
+                command_runner=command_runner,
+            )
+
+    def test_validate_runtime_rejects_newer_target(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            runtime_dir = Path(temp_dir)
+            (runtime_dir / "llama-server").write_bytes(b"fixture")
+
+            def command_runner(command: tuple[str, ...]) -> str:
+                if command[0] == "lipo":
+                    return "arm64\n"
+                if command[0] == "otool":
+                    return self.OTOOL_BUILD_VERSION.replace("15.0", "26.0")
+                return ""
+
+            with self.assertRaisesRegex(
+                MacOSRuntimeValidationError,
+                "requires macOS 26.0",
+            ):
+                validate_macos_runtime_dir(
+                    runtime_dir,
+                    max_deployment_target="15.0",
+                    expect_arch="arm64",
+                    command_runner=command_runner,
+                )
+
+    def test_validate_runtime_rejects_macos_26_symbol(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            runtime_dir = Path(temp_dir)
+            (runtime_dir / "llama-server").write_bytes(b"fixture")
+
+            def command_runner(command: tuple[str, ...]) -> str:
+                if command[0] == "lipo":
+                    return "arm64\n"
+                if command[0] == "otool":
+                    return self.OTOOL_BUILD_VERSION
+                return "_posix_spawn_file_actions_addchdir\n"
+
+            with self.assertRaisesRegex(
+                MacOSRuntimeValidationError,
+                "imports symbols unavailable",
+            ):
+                validate_macos_runtime_dir(
+                    runtime_dir,
+                    max_deployment_target="15.0",
+                    expect_arch="arm64",
+                    command_runner=command_runner,
+                )
 
 
 class RuntimeManifestTests(unittest.TestCase):
@@ -154,6 +340,8 @@ class RuntimeManifestTests(unittest.TestCase):
                     "--out",
                     str(manifest_path),
                     "--require-official",
+                    "--require-matrix-id",
+                    "darwin-arm64",
                     "--require-matrix-id",
                     "linux-arm64-cuda",
                     "--allow-missing-matrix-id",
