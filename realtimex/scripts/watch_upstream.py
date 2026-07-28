@@ -20,6 +20,7 @@ from runtime_release_state import (
     classify_runtime_release,
     legacy_expected_asset_names,
 )
+from runtime_packaging import OFFICIAL_MATRIX, format_template
 
 RELEASE_RE = re.compile(r"^b\d+$")
 REALTIMEX_TAG_RE = re.compile(r"^realtimex-(b\d+)$")
@@ -109,6 +110,31 @@ def latest_promoted_tag(token: str, repo: str) -> Optional[str]:
 
 def expected_runtime_asset_names(tag: str) -> set[str]:
     return set(legacy_expected_asset_names(tag))
+
+
+def expected_upstream_asset_names(tag: str) -> set[str]:
+    """Return the official archives required before an initial promotion."""
+    return {
+        format_template(row["upstream"], tag)
+        for row in OFFICIAL_MATRIX
+    }
+
+
+def fetch_upstream_release(token: str, repo: str, tag: str) -> dict[str, Any]:
+    encoded_tag = urllib.parse.quote(tag, safe="")
+    release = github_api(f"/repos/{repo}/releases/tags/{encoded_tag}", token)
+    if not isinstance(release, dict):
+        die(f"invalid release metadata for {repo}@{tag}")
+    return release
+
+
+def missing_upstream_asset_names(
+    release: dict[str, Any], tag: str
+) -> list[str]:
+    published = {
+        str(asset.get("name") or "") for asset in release.get("assets") or []
+    }
+    return sorted(expected_upstream_asset_names(tag) - published)
 
 
 def fetch_release_manifest(
@@ -237,20 +263,39 @@ def main() -> None:
     target_complete = target_state == "complete"
     repair_existing = target_state == "incomplete"
     if forced:
-        updated = target_release is None or repair_existing
+        promotion_needed = target_release is None or repair_existing
     else:
-        updated = (
+        promotion_needed = (
             promoted is None
             or parse_b_number(latest) > parse_b_number(promoted)
             or repair_existing
         )
+
+    missing_upstream_assets: list[str] = []
+    upstream_assets_ready = True
+    if promotion_needed and not repair_existing:
+        upstream_release = fetch_upstream_release(
+            token, args.upstream_repo, latest
+        )
+        missing_upstream_assets = missing_upstream_asset_names(
+            upstream_release, latest
+        )
+        upstream_assets_ready = not missing_upstream_assets
+
+    # Existing assembling releases only repair RealTimeX-built gaps. Initial
+    # promotions wait until every mirrored upstream archive is published so a
+    # release/tag race cannot fan out into nine predictable 404 failures.
+    updated = promotion_needed and (repair_existing or upstream_assets_ready)
 
     payload = {
         "upstreamRepo": args.upstream_repo,
         "packagingRepo": args.packaging_repo,
         "latestUpstream": latest,
         "latestPromoted": promoted or "",
+        "promotionNeeded": promotion_needed,
         "updated": updated,
+        "upstreamAssetsReady": upstream_assets_ready,
+        "missingUpstreamAssets": missing_upstream_assets,
         "releaseComplete": target_complete,
         "releaseState": target_state,
         "repairExisting": repair_existing,
@@ -262,17 +307,29 @@ def main() -> None:
     else:
         print(f"upstream latest : {latest} ({args.upstream_repo})")
         print(f"promoted latest : {promoted or '(none)'} ({args.packaging_repo})")
-        print(f"update needed   : {updated}")
+        print(f"promotion needed: {promotion_needed}")
+        print(f"dispatch ready  : {updated}")
+        print(f"upstream assets : {'ready' if upstream_assets_ready else 'pending'}")
+        if missing_upstream_assets:
+            print(f"missing upstream: {', '.join(missing_upstream_assets)}")
         print(f"release complete: {target_complete}")
         print(f"release state   : {target_state}")
         print(f"repair existing : {repair_existing}")
         if updated:
             print(f"would promote   : {latest} -> release {payload['releaseTag']}")
+        elif promotion_needed and not upstream_assets_ready:
+            print(f"would promote   : waiting for upstream {latest} assets")
 
     if args.github_output:
         write_github_output(
             {
+                "promotionNeeded": "true" if promotion_needed else "false",
                 "updated": "true" if updated else "false",
+                "upstreamAssetsReady": (
+                    "true" if upstream_assets_ready else "false"
+                ),
+                "missingUpstreamAssetCount": str(len(missing_upstream_assets)),
+                "missingUpstreamAssets": ",".join(missing_upstream_assets),
                 "releaseComplete": "true" if target_complete else "false",
                 "releaseState": target_state,
                 "repairExisting": "true" if repair_existing else "false",

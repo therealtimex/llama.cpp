@@ -37,7 +37,9 @@ from validate_macos_runtime import (  # noqa: E402
 from runtime_release_state import classify_runtime_release  # noqa: E402
 import watch_upstream  # noqa: E402
 from watch_upstream import (  # noqa: E402
+    expected_upstream_asset_names,
     expected_runtime_asset_names,
+    missing_upstream_asset_names,
     release_is_complete,
     runtime_release_state,
 )
@@ -441,6 +443,87 @@ class RuntimeManifestTests(unittest.TestCase):
         ]
         with patch("watch_upstream.github_api", return_value=complete_manifest):
             self.assertFalse(release_is_complete(release, "token"))
+
+    def test_watcher_requires_all_official_upstream_assets(self) -> None:
+        tag = "b10017"
+        expected = sorted(expected_upstream_asset_names(tag))
+        release = {"tag_name": tag, "assets": []}
+
+        self.assertEqual(missing_upstream_asset_names(release, tag), expected)
+
+        release["assets"] = [{"name": name} for name in expected[:-1]]
+        self.assertEqual(
+            missing_upstream_asset_names(release, tag),
+            [expected[-1]],
+        )
+
+        release["assets"].append({"name": expected[-1]})
+        self.assertEqual(missing_upstream_asset_names(release, tag), [])
+
+    def test_watcher_defers_new_tag_until_upstream_assets_are_ready(self) -> None:
+        tag = "b10017"
+        upstream_release = {"tag_name": tag, "assets": []}
+        output = io.StringIO()
+        with (
+            patch.object(
+                sys,
+                "argv",
+                ["watch_upstream.py", "--force-tag", tag, "--json"],
+            ),
+            patch("watch_upstream.latest_promoted_release", return_value=None),
+            patch("watch_upstream.github_api", return_value=[]),
+            patch(
+                "watch_upstream.fetch_upstream_release",
+                return_value=upstream_release,
+            ),
+            redirect_stdout(output),
+        ):
+            with self.assertRaises(SystemExit) as exit_context:
+                watch_upstream.main()
+
+        self.assertEqual(exit_context.exception.code, 0)
+        payload = json.loads(output.getvalue())
+        self.assertTrue(payload["promotionNeeded"])
+        self.assertFalse(payload["updated"])
+        self.assertFalse(payload["upstreamAssetsReady"])
+        self.assertEqual(
+            payload["missingUpstreamAssets"],
+            sorted(expected_upstream_asset_names(tag)),
+        )
+
+    def test_watcher_dispatches_new_tag_when_upstream_assets_are_ready(self) -> None:
+        tag = "b10017"
+        upstream_release = {
+            "tag_name": tag,
+            "assets": [
+                {"name": name}
+                for name in expected_upstream_asset_names(tag)
+            ],
+        }
+        output = io.StringIO()
+        with (
+            patch.object(
+                sys,
+                "argv",
+                ["watch_upstream.py", "--force-tag", tag, "--json"],
+            ),
+            patch("watch_upstream.latest_promoted_release", return_value=None),
+            patch("watch_upstream.github_api", return_value=[]),
+            patch(
+                "watch_upstream.fetch_upstream_release",
+                return_value=upstream_release,
+            ),
+            redirect_stdout(output),
+        ):
+            with self.assertRaises(SystemExit) as exit_context:
+                watch_upstream.main()
+
+        self.assertEqual(exit_context.exception.code, 0)
+        payload = json.loads(output.getvalue())
+        self.assertTrue(payload["promotionNeeded"])
+        self.assertTrue(payload["updated"])
+        self.assertTrue(payload["upstreamAssetsReady"])
+        self.assertEqual(payload["missingUpstreamAssets"], [])
 
     def test_release_state_uses_manifest_declared_future_matrix(self) -> None:
         expected = ["llama-server-future-b10017.zip"]
