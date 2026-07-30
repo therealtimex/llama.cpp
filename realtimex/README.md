@@ -95,7 +95,7 @@ python3 realtimex/scripts/watch_upstream.py --json
 | `scripts/validate_runtime_zip.py` | Validate zip for app compatibility |
 | `scripts/repack_official_runtime.py` | Download official pack -> RealTimeX zip |
 | `scripts/package_built_runtime.py` | Package local cmake `llama-server` build |
-| `scripts/validate_macos_runtime.py` | Gate Mach-O architecture, deployment target, and imported symbols |
+| `scripts/validate_macos_runtime.py` | Gate Mach-O architecture, deployment target, portable dylib dependencies, and imported symbols |
 | `scripts/build_runtime_manifest.py` | Emit `runtime-manifest.json` and verify the required matrix |
 | `scripts/list_matrix.py` | Dump packaging matrix |
 | `scripts/watch_upstream.py` | Compare upstream `b*` vs `realtimex-b*` releases |

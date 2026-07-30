@@ -22,6 +22,7 @@ from runtime_packaging import (  # noqa: E402
 
 
 DEFAULT_FORBIDDEN_SYMBOLS = ("_posix_spawn_file_actions_addchdir",)
+DEFAULT_ALLOWED_ABSOLUTE_DEPENDENCY_PREFIXES = ("/System/Library/", "/usr/lib/")
 VERSION_RE = re.compile(r"^\d+(?:\.\d+){0,2}$")
 
 
@@ -60,6 +61,17 @@ def parse_otool_deployment_targets(output: str) -> list[str]:
             targets.append(line.split(None, 1)[1])
             command = ""
     return targets
+
+
+def parse_otool_dependencies(output: str) -> list[str]:
+    dependencies: list[str] = []
+    for raw_line in output.splitlines():
+        if not raw_line[:1].isspace():
+            continue
+        fields = raw_line.split()
+        if fields:
+            dependencies.append(fields[0])
+    return dependencies
 
 
 def run_checked(command: Sequence[str]) -> str:
@@ -128,6 +140,23 @@ def validate_macos_runtime_dir(
                     f"target {max_deployment_target}"
                 )
 
+        dependencies = parse_otool_dependencies(
+            command_runner(("otool", "-L", str(binary)))
+        )
+        nonportable_dependencies = [
+            dependency
+            for dependency in dependencies
+            if dependency.startswith("/")
+            and not dependency.startswith(
+                DEFAULT_ALLOWED_ABSOLUTE_DEPENDENCY_PREFIXES
+            )
+        ]
+        if nonportable_dependencies:
+            raise MacOSRuntimeValidationError(
+                f"{binary.name} depends on non-portable absolute libraries: "
+                f"{', '.join(nonportable_dependencies)}"
+            )
+
         undefined_symbols = {
             line.split()[-1]
             for line in command_runner(("nm", "-u", str(binary))).splitlines()
@@ -147,6 +176,7 @@ def validate_macos_runtime_dir(
                 "path": binary.name,
                 "architectures": architectures,
                 "deploymentTargets": deployment_targets,
+                "dependencies": dependencies,
             }
         )
     return records

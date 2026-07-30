@@ -30,6 +30,7 @@ from runtime_packaging import (  # noqa: E402
 )
 from validate_macos_runtime import (  # noqa: E402
     MacOSRuntimeValidationError,
+    parse_otool_dependencies,
     parse_otool_deployment_targets,
     parse_version,
     validate_macos_runtime_dir,
@@ -162,6 +163,15 @@ Load command 10
     minos 15.0
       sdk 26.5
 """
+    OTOOL_DEPENDENCIES = (
+        "/tmp/llama-server:\n"
+        "    @rpath/libllama.dylib "
+        "(compatibility version 0.0.0, current version 0.0.0)\n"
+        "    /System/Library/Frameworks/Security.framework/Versions/A/Security "
+        "(compatibility version 1.0.0, current version 1.0.0)\n"
+        "    /usr/lib/libc++.1.dylib "
+        "(compatibility version 1.0.0, current version 1.0.0)\n"
+    )
 
     def test_parse_versions_and_otool_output(self) -> None:
         self.assertEqual(parse_version("15"), (15, 0, 0))
@@ -176,6 +186,14 @@ Load command 10
             ),
             ["13.3"],
         )
+        self.assertEqual(
+            parse_otool_dependencies(self.OTOOL_DEPENDENCIES),
+            [
+                "@rpath/libllama.dylib",
+                "/System/Library/Frameworks/Security.framework/Versions/A/Security",
+                "/usr/lib/libc++.1.dylib",
+            ],
+        )
 
     def test_validate_runtime_accepts_arm64_macos_15_payload(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -186,8 +204,10 @@ Load command 10
             def command_runner(command: tuple[str, ...]) -> str:
                 if command[0] == "lipo":
                     return "arm64\n"
-                if command[0] == "otool":
+                if command[:2] == ("otool", "-l"):
                     return self.OTOOL_BUILD_VERSION
+                if command[:2] == ("otool", "-L"):
+                    return self.OTOOL_DEPENDENCIES
                 if command[0] == "nm":
                     return "_malloc\n"
                 raise AssertionError(command)
@@ -212,8 +232,10 @@ Load command 10
             def command_runner(command: tuple[str, ...]) -> str:
                 if command[0] == "lipo":
                     return "arm64\n"
-                if command[0] == "otool":
+                if command[:2] == ("otool", "-l"):
                     return self.OTOOL_BUILD_VERSION
+                if command[:2] == ("otool", "-L"):
+                    return self.OTOOL_DEPENDENCIES
                 return "_posix_spawn_file_actions_addchdir_np\n"
 
             validate_macos_runtime_dir(
@@ -231,8 +253,10 @@ Load command 10
             def command_runner(command: tuple[str, ...]) -> str:
                 if command[0] == "lipo":
                     return "arm64\n"
-                if command[0] == "otool":
+                if command[:2] == ("otool", "-l"):
                     return self.OTOOL_BUILD_VERSION.replace("15.0", "26.0")
+                if command[:2] == ("otool", "-L"):
+                    return self.OTOOL_DEPENDENCIES
                 return ""
 
             with self.assertRaisesRegex(
@@ -254,13 +278,43 @@ Load command 10
             def command_runner(command: tuple[str, ...]) -> str:
                 if command[0] == "lipo":
                     return "arm64\n"
-                if command[0] == "otool":
+                if command[:2] == ("otool", "-l"):
                     return self.OTOOL_BUILD_VERSION
+                if command[:2] == ("otool", "-L"):
+                    return self.OTOOL_DEPENDENCIES
                 return "_posix_spawn_file_actions_addchdir\n"
 
             with self.assertRaisesRegex(
                 MacOSRuntimeValidationError,
                 "imports symbols unavailable",
+            ):
+                validate_macos_runtime_dir(
+                    runtime_dir,
+                    max_deployment_target="15.0",
+                    expect_arch="arm64",
+                    command_runner=command_runner,
+                )
+
+    def test_validate_runtime_rejects_homebrew_dependency(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            runtime_dir = Path(temp_dir)
+            (runtime_dir / "llama-server").write_bytes(b"fixture")
+
+            def command_runner(command: tuple[str, ...]) -> str:
+                if command[0] == "lipo":
+                    return "arm64\n"
+                if command[:2] == ("otool", "-l"):
+                    return self.OTOOL_BUILD_VERSION
+                if command[:2] == ("otool", "-L"):
+                    return self.OTOOL_DEPENDENCIES + (
+                        "    /opt/homebrew/opt/openssl@3/lib/libssl.3.dylib "
+                        "(compatibility version 3.0.0, current version 3.0.0)\n"
+                    )
+                return ""
+
+            with self.assertRaisesRegex(
+                MacOSRuntimeValidationError,
+                "depends on non-portable absolute libraries: .*libssl.3.dylib",
             ):
                 validate_macos_runtime_dir(
                     runtime_dir,
