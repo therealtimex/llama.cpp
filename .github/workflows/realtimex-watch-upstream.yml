@@ -192,6 +192,9 @@ jobs:
             fi
           fi
 
+          # Ensure the promote workflow is enabled (it may be disabled by external automation)
+          gh workflow enable realtimex-promote-runtime.yml --repo "${REPO}" || true
+
           active="$(gh run list --repo "${REPO}" \
             --workflow realtimex-promote-runtime.yml --limit 20 \
             --json displayTitle,status \
