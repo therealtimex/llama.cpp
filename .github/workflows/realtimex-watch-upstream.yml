@@ -1,7 +1,8 @@
 # Watch ggml-org/llama.cpp for new b* tags and optionally dispatch promote.
 #
 # Default policy:
-#   - Hourly cron detects newer upstream tags
+#   - Daily cron backstop detects newer upstream tags (hourly watching is done
+#     by an external heartbeat on imac-pro; GitHub throttles fork schedules)
 #   - Cron publishes ready runtimes, then attaches linux-x64-cuda when built
 #   - Incomplete releases dispatch a missing-asset repair instead of a full rebuild
 #   - Manual dispatch can run an artifact-only dry run
@@ -10,8 +11,8 @@ name: RealTimeX Watch Upstream
 
 on:
   schedule:
-    # Hourly (offset to avoid top-of-hour pileups)
-    - cron: "17 * * * *"
+    # Daily backstop (offset to avoid top-of-hour pileups)
+    - cron: "17 6 * * *"
   workflow_dispatch:
     inputs:
       dispatch_promote:
